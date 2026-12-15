@@ -1,0 +1,29 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Environment variables & local secrets
+.env
+.env.local
+.env.*.local
+
+# Vercel & IDE
+.vercel/
+.vscode/
+.idea/
+*.DS_Store
+
+# Packaging / temporary artifacts
+*.zip
+*.log
+
+temp
+tests
+test
