@@ -209,47 +209,101 @@ def safe_html(value: object) -> str:
     return html.escape(str(value), quote=True)
 
 
-def format_tradingview_payload(data: dict | str) -> tuple[str, str | None]:
+def extract_webhook_payload(req) -> tuple[dict | str, bool]:
+    """
+    Attempts to unpack request payload into a dict.
+    Returns (payload, unpacked_as_dict). If unpacking fails or body is non-dict,
+    falls back cleanly to raw text so it is sent as a plain text Telegram message.
+    """
+    raw_text = req.get_data(as_text=True) or ""
+
+    if req.is_json:
+        try:
+            parsed = req.get_json(silent=False)
+            if isinstance(parsed, dict):
+                return parsed, True
+            if isinstance(parsed, str):
+                return parsed, False
+            return raw_text, False
+        except Exception:
+            logger.warning(
+                "Payload JSON unpacking failed; falling back to text-only message"
+            )
+            return raw_text, False
+
+    stripped = raw_text.strip()
+    if stripped.startswith("{") and stripped.endswith("}"):
+        try:
+            import json
+
+            parsed = json.loads(stripped)
+            if isinstance(parsed, dict):
+                return parsed, True
+        except Exception:
+            logger.warning(
+                "Raw JSON-like payload could not be unpacked; sending as text"
+            )
+
+    return raw_text, False
+
+
+def format_tradingview_payload(
+    data: dict | str, unpacked_as_dict: bool = True
+) -> tuple[str, str | None]:
     ts = now_ist_str()
 
-    if isinstance(data, str):
-        clean_msg = data.strip() or "Empty TradingView alert received."
+    if not unpacked_as_dict or not isinstance(data, dict):
+        clean_msg = (str(data) if data is not None else "").strip()
+        if not clean_msg:
+            clean_msg = "Empty payload received (unable to unpack)."
         return (
-            f"<b>TradingView Alert</b>\n<pre>{safe_html(clean_msg)}</pre>\n<i>{safe_html(ts)}</i>",
+            f"<b>TradingView Alert (Text)</b>\n<pre>{safe_html(clean_msg)}</pre>\n<i>{safe_html(ts)}</i>",
             None,
         )
 
-    symbol = str(data.get("symbol") or data.get("ticker") or "N/A").strip()
-    action = (
-        str(data.get("action") or data.get("side") or data.get("signal") or "")
-        .strip()
-        .upper()
-    )
-    price = data.get("price") or data.get("close")
-    timeframe = data.get("timeframe") or data.get("interval")
-    message = data.get("message") or data.get("alert") or data.get("text")
-    chart_url = str(data.get("chart_url") or data.get("link") or "").strip()
-    image_url = str(data.get("image_url") or data.get("photo_url") or "").strip()
+    try:
+        symbol = str(data.get("symbol") or data.get("ticker") or "N/A").strip()
+        action = (
+            str(data.get("action") or data.get("side") or data.get("signal") or "")
+            .strip()
+            .upper()
+        )
+        price = data.get("price") or data.get("close")
+        timeframe = data.get("timeframe") or data.get("interval")
+        message = data.get("message") or data.get("alert") or data.get("text")
+        chart_url = str(data.get("chart_url") or data.get("link") or "").strip()
+        image_url = str(data.get("image_url") or data.get("photo_url") or "").strip()
 
-    lines = ["<b>TradingView Alert</b>"]
-    if symbol != "N/A":
-        lines.append(f"<b>Symbol:</b> <code>{safe_html(symbol)}</code>")
-    if action:
-        lines.append(f"<b>Action:</b> <b>{safe_html(action)}</b>")
-    if price is not None:
-        lines.append(f"<b>Price:</b> <code>{safe_html(price)}</code>")
-    if timeframe:
-        lines.append(f"<b>Timeframe:</b> <code>{safe_html(timeframe)}</code>")
-    if message:
-        lines.append(f"\n{safe_html(message)}")
-    if chart_url.startswith(("https://", "http://")):
-        lines.append(f'\n<a href="{safe_html(chart_url)}">Open Chart</a>')
-    if len(lines) == 1:
-        lines.append("<pre>Structured payload received</pre>")
+        lines = ["<b>TradingView Alert</b>"]
+        if symbol != "N/A":
+            lines.append(f"<b>Symbol:</b> <code>{safe_html(symbol)}</code>")
+        if action:
+            lines.append(f"<b>Action:</b> <b>{safe_html(action)}</b>")
+        if price is not None:
+            lines.append(f"<b>Price:</b> <code>{safe_html(price)}</code>")
+        if timeframe:
+            lines.append(f"<b>Timeframe:</b> <code>{safe_html(timeframe)}</code>")
+        if message:
+            lines.append(f"\n{safe_html(message)}")
+        if chart_url.startswith(("https://", "http://")):
+            lines.append(f'\n<a href="{safe_html(chart_url)}">Open Chart</a>')
+        if len(lines) == 1:
+            lines.append(f"<pre>{safe_html(str(data))}</pre>")
 
-    lines.append(f"\n<i>{safe_html(ts)}</i>")
-    valid_image = image_url if image_url.startswith(("https://", "http://")) else None
-    return "\n".join(lines), valid_image
+        lines.append(f"\n<i>{safe_html(ts)}</i>")
+        valid_image = (
+            image_url if image_url.startswith(("https://", "http://")) else None
+        )
+        return "\n".join(lines), valid_image
+    except Exception:
+        logger.warning(
+            "Dict field formatting failed; falling back to text-only representation"
+        )
+        fallback_text = str(data).strip() or "Unpackable payload"
+        return (
+            f"<b>TradingView Alert (Text)</b>\n<pre>{safe_html(fallback_text)}</pre>\n<i>{safe_html(ts)}</i>",
+            None,
+        )
 
 
 @app.errorhandler(Exception)
@@ -282,7 +336,9 @@ def health():
 @app.post("/api/webhook/tradingview")
 def tradingview_webhook():
     if not is_authorized(request):
-        logger.warning("Unauthorized TradingView webhook attempt from path=%s", request.path)
+        logger.warning(
+            "Unauthorized TradingView webhook attempt from path=%s", request.path
+        )
         return jsonify({"ok": False, "error": "Unauthorized webhook secret"}), 401
 
     chat_id = (request.args.get("chat_id") or DEFAULT_CHAT_ID).strip()
@@ -290,33 +346,27 @@ def tradingview_webhook():
         logger.error("Webhook rejected: target chat ID is missing")
         return jsonify({"ok": False, "error": "Target chat ID is not configured"}), 400
 
-    try:
-        if request.is_json:
-            payload = request.get_json(silent=False)
-            if payload is None or not isinstance(payload, (dict, str)):
-                return jsonify({"ok": False, "error": "Invalid JSON payload"}), 400
-        else:
-            raw_text = request.get_data(as_text=True)
-            payload = raw_text
-    except Exception:
-        logger.warning("Malformed JSON received on TradingView webhook")
-        return jsonify({"ok": False, "error": "Malformed JSON body"}), 400
+    payload, unpacked_as_dict = extract_webhook_payload(request)
 
     try:
-        formatted_text, image_url = format_tradingview_payload(payload)
-        if image_url:
+        formatted_text, image_url = format_tradingview_payload(
+            payload, unpacked_as_dict=unpacked_as_dict
+        )
+        if image_url and unpacked_as_dict:
             tg_res = send_telegram_photo(image_url, formatted_text, chat_id)
         else:
             tg_res = send_telegram_message(formatted_text, chat_id)
 
         logger.info(
-            "TradingView alert delivered to chat=%s has_image=%s",
+            "TradingView alert delivered to chat=%s mode=%s has_image=%s",
             mask_chat_id(chat_id),
-            bool(image_url),
+            "structured" if unpacked_as_dict else "text_fallback",
+            bool(image_url and unpacked_as_dict),
         )
         return jsonify(
             {
                 "ok": True,
+                "mode": "structured" if unpacked_as_dict else "text_fallback",
                 "timestamp_ist": now_ist_str(),
                 "telegram_message_id": tg_res.get("result", {}).get("message_id"),
             }
@@ -334,14 +384,50 @@ def direct_telegram_send():
         logger.warning("Unauthorized direct Telegram send attempt")
         return jsonify({"ok": False, "error": "Unauthorized"}), 401
 
-    try:
-        body = request.get_json(silent=False)
-    except Exception:
-        logger.warning("Malformed JSON received on /api/telegram/send")
-        return jsonify({"ok": False, "error": "Malformed JSON body"}), 400
+    raw_text = request.get_data(as_text=True) or ""
+    unpacked_as_dict = False
+    body: dict = {}
 
-    if not isinstance(body, dict):
-        return jsonify({"ok": False, "error": "JSON object body is required"}), 400
+    try:
+        parsed = request.get_json(silent=False)
+        if isinstance(parsed, dict):
+            body = parsed
+            unpacked_as_dict = True
+    except Exception:
+        logger.warning(
+            "Direct send JSON unpacking failed; sending raw payload as text"
+        )
+        unpacked_as_dict = False
+
+    if not unpacked_as_dict:
+        chat_id = (request.args.get("chat_id") or DEFAULT_CHAT_ID).strip()
+        if not chat_id:
+            logger.error("Direct send rejected: target chat ID is missing")
+            return jsonify({"ok": False, "error": "Target chat ID is not configured"}), 400
+
+        fallback_body = raw_text.strip() or "Empty payload received (unable to unpack)."
+        formatted_fallback = (
+            f"<b>Message (Text)</b>\n<pre>{safe_html(fallback_body)}</pre>\n<i>{safe_html(now_ist_str())}</i>"
+        )
+        try:
+            tg_res = send_telegram_message(formatted_fallback, chat_id, parse_mode="HTML")
+            logger.info(
+                "Direct Telegram fallback text delivered to chat=%s",
+                mask_chat_id(chat_id),
+            )
+            return jsonify(
+                {
+                    "ok": True,
+                    "mode": "text_fallback",
+                    "timestamp_ist": now_ist_str(),
+                    "telegram_message_id": tg_res.get("result", {}).get("message_id"),
+                }
+            )
+        except ValueError as exc:
+            logger.error("Configuration error during direct fallback send: %s", exc)
+            return jsonify({"ok": False, "error": "Service configuration error"}), 500
+        except RuntimeError as exc:
+            return jsonify({"ok": False, "error": str(exc)}), 502
 
     text = str(body.get("text", "")).strip()
     chat_id = str(body.get("chat_id") or DEFAULT_CHAT_ID).strip()
@@ -374,6 +460,7 @@ def direct_telegram_send():
         return jsonify(
             {
                 "ok": True,
+                "mode": "structured",
                 "timestamp_ist": now_ist_str(),
                 "telegram_message_id": tg_res.get("result", {}).get("message_id"),
             }
