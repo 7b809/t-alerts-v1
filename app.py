@@ -17,6 +17,7 @@ LOG_LEVEL = getattr(logging, LOG_LEVEL_NAME, logging.INFO)
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 DEFAULT_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+USE_WEBHOOK_SECRET = os.getenv("USE_WEBHOOK_SECRET", "false").strip().lower() == "true"
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "").strip()
 
 
@@ -192,8 +193,11 @@ def send_telegram_photo(
 
 
 def is_authorized(req) -> bool:
-    if not WEBHOOK_SECRET:
+    if not USE_WEBHOOK_SECRET:
         return True
+    if not WEBHOOK_SECRET:
+        logger.warning("USE_WEBHOOK_SECRET is true but WEBHOOK_SECRET is empty")
+        return False
     token = (
         req.headers.get("X-Webhook-Secret", "").strip()
         or req.args.get("secret", "").strip()
@@ -270,7 +274,7 @@ def health():
             "service": "tradingview-telegram-flask",
             "timestamp_ist": now_ist_str(),
             "telegram_configured": bool(TELEGRAM_BOT_TOKEN and DEFAULT_CHAT_ID),
-            "webhook_protected": bool(WEBHOOK_SECRET),
+            "webhook_secret_enabled": USE_WEBHOOK_SECRET and bool(WEBHOOK_SECRET),
         }
     )
 
