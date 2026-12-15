@@ -4,8 +4,5 @@
     "app.py": {
       "maxDuration": 30
     }
-  },
-  "env": {
-    "TZ": "Asia/Kolkata"
   }
 }
